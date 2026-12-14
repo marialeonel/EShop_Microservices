@@ -1,0 +1,176 @@
+# Ambiente local de estudo. Execute este arquivo sozinho com -f.
+services:
+  catalogdb:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: CatalogDb
+    ports:
+    - 5432:5432
+    volumes:
+    - study_catalogdb:/var/lib/postgresql
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U postgres -d CatalogDb
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  basketdb:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: BasketgDb
+    ports:
+    - 5433:5432
+    volumes:
+    - study_basketdb:/var/lib/postgresql
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U postgres -d BasketgDb
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  distributedcache:
+    image: redis:7-alpine
+    ports:
+    - 6379:6379
+    healthcheck:
+      test:
+      - CMD
+      - redis-cli
+      - ping
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  orderdb:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: Y
+      MSSQL_SA_PASSWORD: SwN12345678
+    ports:
+    - 1433:1433
+    volumes:
+    - study_orderdb:/var/opt/mssql
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$${MSSQL_SA_PASSWORD}"
+        -C -Q "SELECT 1" -b -o /dev/null
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 20
+  messagebroker:
+    image: rabbitmq:4-management
+    hostname: study-mq
+    environment:
+      RABBITMQ_DEFAULT_USER: study
+      RABBITMQ_DEFAULT_PASS: study
+    ports:
+    - 5672:5672
+    - 15672:15672
+    volumes:
+    - study_rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test:
+      - CMD
+      - rabbitmq-diagnostics
+      - -q
+      - ping
+      interval: 10s
+      timeout: 5s
+      retries: 20
+  catalogapi:
+    build:
+      context: .
+      dockerfile: Services/Catalog/CatalogApi/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_HTTP_PORTS: '8080'
+      ConnectionStrings__Database: Server=catalogdb;Port=5432;Database=CatalogDb;User
+        Id=postgres;Password=postgres;Include Error Detail=true
+    ports:
+    - 6000:8080
+    depends_on:
+      catalogdb:
+        condition: service_healthy
+  discount.grpc:
+    build:
+      context: .
+      dockerfile: Services/Discount/Discount.Grpc/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_HTTP_PORTS: '8080'
+      ConnectionStrings__Database: Data Source=/tmp/discount-study.db
+      Kestrel__EndpointDefaults__Protocols: Http2
+    ports:
+    - 6002:8080
+  basket.api:
+    build:
+      context: .
+      dockerfile: Services/Basket/BasketApi/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_HTTP_PORTS: '8080'
+      ConnectionStrings__Database: Server=basketdb;Port=5432;Database=BasketgDb;User
+        Id=postgres;Password=postgres;Include Error Detail=true
+      ConnectionStrings__Redis: distributedcache:6379
+      GrpcSettings__DiscountUrl: http://discount.grpc:8080
+      MessageBroker__Host: amqp://messagebroker:5672
+      MessageBroker__UserName: study
+      MessageBroker__Password: study
+    ports:
+    - 6001:8080
+    depends_on:
+      basketdb:
+        condition: service_healthy
+      distributedcache:
+        condition: service_healthy
+      discount.grpc:
+        condition: service_started
+      messagebroker:
+        condition: service_healthy
+  ordering.api:
+    build:
+      context: .
+      dockerfile: Services/Ordering/Ordering.API/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_HTTP_PORTS: '8080'
+      ConnectionStrings__Database: Server=orderdb;Database=OrderDb;User Id=sa;Password=SwN12345678;Encrypt=False;TrustServerCertificate=True
+      FeatureManagement__OrderFullfilment: 'false'
+      MessageBroker__Host: amqp://messagebroker:5672
+      MessageBroker__UserName: study
+      MessageBroker__Password: study
+    ports:
+    - 6003:8080
+    depends_on:
+      orderdb:
+        condition: service_healthy
+      messagebroker:
+        condition: service_healthy
+  yarpapigateway:
+    build:
+      context: .
+      dockerfile: ApiGateways/YarpApiGateway/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_HTTP_PORTS: '8080'
+    ports:
+    - 6004:8080
+    depends_on:
+      catalogapi:
+        condition: service_started
+      basket.api:
+        condition: service_started
+      ordering.api:
+        condition: service_started
+volumes:
+  study_catalogdb: {}
+  study_basketdb: {}
+  study_orderdb: {}
+  study_rabbitmq: {}

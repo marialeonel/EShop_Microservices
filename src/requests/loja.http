@@ -1,0 +1,85 @@
+@gateway = http://localhost:6004
+@userName = mafer
+@customerId = 58c49479-ec65-4de2-86e7-033c546291aa
+@productId = 5334c996-8457-4cf0-815c-ed2b77c4ff61
+
+### 1. API Catalog está pronta? (200 esperado)
+GET {{gateway}}/catalog-service/health
+
+### 2. API Basket está pronta? (não verifica Discount nem RabbitMQ)
+GET {{gateway}}/basket-service/health
+
+### 3. API Ordering está pronta? (verifique também o consumidor no log/painel)
+GET {{gateway}}/ordering-service/health
+
+### 4. Consulte produtos
+GET {{gateway}}/catalog-service/products?pageNumber=1&pageSize=10
+
+### 5. Veja o preço original do produto no seed: 950
+GET {{gateway}}/catalog-service/products/{{productId}}
+
+### 6. Crie/substitua o carrinho. Este POST chama Discount por gRPC antes de salvar.
+# Use o preço original, não o preço descontado de um GET do Basket.
+# O usuário precisa ter 5 caracteres para o checkout deste código funcionar.
+POST {{gateway}}/basket-service/basket
+Content-Type: application/json
+
+{
+  "cart": {
+    "userName": "{{userName}}",
+    "items": [
+      {
+        "productId": "{{productId}}",
+        "productName": "IPhone X",
+        "quantity": 2,
+        "color": "Black",
+        "price": 950
+      }
+    ]
+  }
+}
+
+### 7. Resultado esperado com seed: price 800 e totalPrice 1600
+GET {{gateway}}/basket-service/basket/{{userName}}
+
+### 8. Veja pedidos anteriores com nome mafer; repita depois do checkout para comparar.
+# A rota Ordering tem limite de 5 chamadas por janela de 10 segundos.
+GET {{gateway}}/ordering-service/orders/{{userName}}
+
+### 9. Checkout: publica RabbitMQ e exclui carrinho. Use somente dados fictícios.
+# Inicie Ordering e confirme o consumidor conectado antes do primeiro checkout.
+# O consumidor da referência gera itens fixos, total 1400, e não os itens reais acima.
+POST {{gateway}}/basket-service/basket/checkout
+Content-Type: application/json
+
+{
+  "basketCheckoutDto": {
+    "userName": "{{userName}}",
+    "customerId": "{{customerId}}",
+    "firstName": "Maria",
+    "lastName": "Teste",
+    "emailAddress": "mafer@example.com",
+    "addressLine": "Rua de Teste, 10",
+    "country": "Brasil",
+    "state": "PR",
+    "zipCode": "86300",
+    "cardName": "Pessoa Teste",
+    "cardNumber": "5555555555554444",
+    "expiration": "12/30",
+    "cvv": "123",
+    "paymentMethod": 1
+  }
+}
+
+### 10. Carrinho deve ter sido excluído (404)
+GET {{gateway}}/basket-service/basket/{{userName}}
+
+### 11. Após o consumo da mensagem, um pedido com nome mafer deve aparecer.
+# Não confunda IsSuccess do checkout com a conclusão desse processamento.
+GET {{gateway}}/ordering-service/orders/{{userName}}
+
+### 12. Liste os pedidos do cliente de exemplo (também contém pedidos do seed).
+GET {{gateway}}/ordering-service/orders/customer/{{customerId}}
+
+### 13. Exclusão de carrinho para teste separado: recrie pela etapa 6 antes.
+DELETE {{gateway}}/basket-service/basket/{{userName}}
